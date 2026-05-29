@@ -60,17 +60,23 @@ install_system_deps() {
     ca-certificates \
     curl \
     gnupg \
-    chromium \
     fonts-liberation \
     xdg-utils
 }
 
 install_node() {
+  ensure_npm() {
+    if ! need_cmd npm; then
+      as_root apt-get install -y npm
+    fi
+  }
+
   if need_cmd node; then
     local major
     major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     if [ "$major" -ge "$NODE_MAJOR" ]; then
       echo "Node $(node -v) already installed."
+      ensure_npm
       return
     fi
   fi
@@ -83,6 +89,28 @@ install_node() {
     | as_root tee /etc/apt/sources.list.d/nodesource.list >/dev/null
   as_root apt-get update
   as_root apt-get install -y nodejs
+
+  ensure_npm
+}
+
+install_chrome() {
+  if need_cmd google-chrome || need_cmd google-chrome-stable; then
+    echo "Google Chrome already installed."
+    return
+  fi
+
+  echo "Installing Google Chrome..."
+  as_root mkdir -p /etc/apt/keyrings
+  curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+    | as_root gpg --dearmor -o /etc/apt/keyrings/google-linux-signing-keyring.gpg
+  echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google-linux-signing-keyring.gpg] http://dl.google.com/linux/chrome/deb/ stable main" \
+    | as_root tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
+  as_root apt-get update
+
+  if ! as_root apt-get install -y google-chrome-stable; then
+    echo "Google Chrome install failed, falling back to distro Chromium."
+    as_root apt-get install -y chromium-browser || as_root apt-get install -y chromium
+  fi
 }
 
 install_npm_deps() {
@@ -91,12 +119,14 @@ install_npm_deps() {
 }
 
 chrome_path() {
-  if need_cmd chromium; then
+  if need_cmd google-chrome; then
+    command -v google-chrome
+  elif need_cmd google-chrome-stable; then
+    command -v google-chrome-stable
+  elif need_cmd chromium; then
     command -v chromium
   elif need_cmd chromium-browser; then
     command -v chromium-browser
-  elif need_cmd google-chrome; then
-    command -v google-chrome
   else
     echo ""
   fi
@@ -203,6 +233,7 @@ case "${1:-}" in
   init)
     install_system_deps
     install_node
+    install_chrome
     install_npm_deps
     start_app
     ;;
