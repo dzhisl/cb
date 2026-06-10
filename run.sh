@@ -15,6 +15,10 @@ fi
 
 PORT="${PORT:-3000}"
 NODE_MAJOR="${NODE_MAJOR:-20}"
+CHROME_MAJOR="${CHROME_MAJOR:-148}"
+CHROME_VERSION="${CHROME_VERSION:-148.0.7778.97}"
+CHROME_INSTALL_DIR="${CHROME_INSTALL_DIR:-/opt/chrome-for-testing-${CHROME_MAJOR}}"
+CHROME_BIN_LINK="${CHROME_BIN_LINK:-/usr/local/bin/google-chrome-${CHROME_MAJOR}}"
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1
@@ -60,8 +64,27 @@ install_system_deps() {
     ca-certificates \
     curl \
     gnupg \
+    unzip \
     fonts-liberation \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libatspi2.0-0 \
+    libcairo2 \
+    libcups2 \
+    libdrm2 \
+    libgbm1 \
+    libgtk-3-0 \
+    libnspr4 \
+    libnss3 \
+    libpango-1.0-0 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxfixes3 \
+    libxkbcommon0 \
+    libxrandr2 \
     xdg-utils
+
+  as_root apt-get install -y libasound2t64 || as_root apt-get install -y libasound2 || true
 }
 
 install_node() {
@@ -94,12 +117,59 @@ install_node() {
 }
 
 install_chrome() {
+  if [ -x "$CHROME_INSTALL_DIR/chrome-linux64/chrome" ]; then
+    local installed_major
+    installed_major="$("$CHROME_INSTALL_DIR/chrome-linux64/chrome" --version 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\)\..*/\1/p' || true)"
+    if [ "$installed_major" = "$CHROME_MAJOR" ]; then
+      echo "Chrome $("$CHROME_INSTALL_DIR/chrome-linux64/chrome" --version) already installed at $CHROME_INSTALL_DIR."
+      as_root ln -sf "$CHROME_INSTALL_DIR/chrome-linux64/chrome" "$CHROME_BIN_LINK"
+      return
+    fi
+  fi
+
+  echo "Installing Chrome for Testing ${CHROME_VERSION}..."
+
+  local zip_file download_url
+  zip_file="$(mktemp -t chrome-for-testing.XXXXXX.zip)"
+  download_url="${CHROME_DOWNLOAD_URL:-https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-linux64.zip}"
+
+  if [ -z "${download_url:-}" ]; then
+    echo "Chrome download URL is empty." >&2
+    rm -f "$zip_file"
+    exit 1
+  fi
+
+  echo "Downloading $download_url..."
+  curl -fL "$download_url" -o "$zip_file"
+
+  as_root rm -rf "$CHROME_INSTALL_DIR"
+  as_root mkdir -p "$CHROME_INSTALL_DIR"
+  as_root unzip -q "$zip_file" -d "$CHROME_INSTALL_DIR"
+  as_root ln -sf "$CHROME_INSTALL_DIR/chrome-linux64/chrome" "$CHROME_BIN_LINK"
+  rm -f "$zip_file"
+
+  if [ ! -x "$CHROME_INSTALL_DIR/chrome-linux64/chrome" ]; then
+    echo "Chrome install failed: binary not found at $CHROME_INSTALL_DIR/chrome-linux64/chrome" >&2
+    exit 1
+  fi
+
+  local actual_version
+  actual_version="$("$CHROME_INSTALL_DIR/chrome-linux64/chrome" --version)"
+  if ! echo "$actual_version" | grep -q " $CHROME_MAJOR\\."; then
+    echo "Chrome install failed: expected major $CHROME_MAJOR, got $actual_version" >&2
+    exit 1
+  fi
+
+  echo "Installed $actual_version at $CHROME_INSTALL_DIR."
+}
+
+install_chrome_latest_fallback() {
   if need_cmd google-chrome || need_cmd google-chrome-stable; then
-    echo "Google Chrome already installed."
+    echo "Google Chrome already installed as fallback."
     return
   fi
 
-  echo "Installing Google Chrome..."
+  echo "Installing latest Google Chrome fallback..."
   as_root mkdir -p /etc/apt/keyrings
   curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
     | as_root gpg --dearmor -o /etc/apt/keyrings/google-linux-signing-keyring.gpg
@@ -119,7 +189,11 @@ install_npm_deps() {
 }
 
 chrome_path() {
-  if need_cmd google-chrome; then
+  if [ -x "$CHROME_INSTALL_DIR/chrome-linux64/chrome" ]; then
+    echo "$CHROME_INSTALL_DIR/chrome-linux64/chrome"
+  elif [ -x "$CHROME_BIN_LINK" ]; then
+    echo "$CHROME_BIN_LINK"
+  elif need_cmd google-chrome; then
     command -v google-chrome
   elif need_cmd google-chrome-stable; then
     command -v google-chrome-stable
@@ -156,8 +230,10 @@ start_app() {
     exit 1
   fi
 
+  echo "Using Chrome: $chrome"
+  "$chrome" --version || true
   echo "Starting $APP_NAME on port $PORT..."
-  PORT="$PORT" CHROME_PATH="$chrome" nohup npm start >"$LOG_FILE" 2>&1 &
+  PORT="$PORT" CHROME_PATH="$chrome" PUPPETEER_EXECUTABLE_PATH="$chrome" nohup npm start >"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
   sleep 1
 
@@ -224,6 +300,10 @@ Env:
   PORT=3000
   AUTH_KEY=optional
   NODE_MAJOR=20
+  CHROME_MAJOR=148
+  CHROME_VERSION=148.0.7778.97
+  CHROME_INSTALL_DIR=/opt/chrome-for-testing-148
+  CHROME_DOWNLOAD_URL=optional direct chrome-linux64.zip URL
 
 You can also put these values into .env.
 EOF
